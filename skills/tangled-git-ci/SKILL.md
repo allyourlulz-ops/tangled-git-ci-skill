@@ -99,13 +99,26 @@ mints it as a git credential helper. Go knots are SSH-only.
      Windows: `$env:TANGLED_APP_PASSWORD | tangled auth login -p --password-stdin <handle>`
    Sign-ins made before 2026-10-29 lack the push permission; run
    `tangled auth login` again if pushes are refused.
-3. Wire git to it once: `tangled auth setup-git` (or `--host <knot>` for one knot).
-   After that, plain `git push` works over HTTPS. In an existing checkout,
-   `tangled repo remote` rewrites the remotes to the right protocol.
-4. One-off push without the helper (the token is never echoed):
+3. Push with the token as a Bearer header. This is the way that worked in practice
+   (2026-12-06, knot1.tangled.sh, Windows): the knot refused what the credential helper
+   from `tangled auth setup-git` gave git ("Authorization isn't a bearer token or basic
+   credential"). Also, git can't run a bare `tangled` when the CLI is a bundle `.nzip`.
    ```sh
-   git -c "http.extraHeader=Authorization: Bearer $(tangled auth token)" push
+   git -c "http.extraHeader=Authorization: Bearer $(tangled auth token --knot knot1.tangled.sh)" push origin HEAD
    ```
+   PowerShell, keeping the token out of the screen and history:
+   ```powershell
+   $t = tangled auth token --knot knot1.tangled.sh 2>$null   # or: node --experimental-vfs --vfs-load "$env:LOCALAPPDATA\bundle\bin\tangled.nzip" auth token ...
+   git -c "http.extraHeader=Authorization: Bearer $t" push origin HEAD
+   Remove-Variable t
+   ```
+   Run this only in the user's own terminal or in a tool that keeps the token out of its
+   output. Never write the token to a file, and never build a command line an agent can read back.
+   `tangled auth setup-git` (the helper) may work on other setups; if a push hangs or gets the
+   error above, unset it (`git config --global --unset-all credential.https://<knot>.helper`)
+   and use the header. In an existing checkout, `tangled repo remote` rewrites the remotes.
+4. Set `GIT_TERMINAL_PROMPT=0` for agent-run pushes, so a credential problem fails fast
+   instead of hanging.
 5. Several accounts: `tangled auth switch`, or `--as <handle>` per command.
 
 ### Auth troubleshooting
@@ -114,7 +127,8 @@ mints it as a git credential helper. Go knots are SSH-only.
 |---|---|
 | `Permission denied (publickey)` | Key not added at Settings → Keys, wrong key offered (add `IdentitiesOnly yes`), or a self-hosted knot needs `Port 2222` |
 | SSH works, push still refused | You lack push access: ask the owner to add you as a collaborator, or fork it and open a PR |
-| HTTPS asks for a username or password | The helper isn't wired: run `tangled auth setup-git`. Never type the account password into git |
+| HTTPS asks for a username or password, or the push hangs | Use the Bearer header (step 3). Never type the account password into git |
+| `Authorization isn't a bearer token or basic credential` | The knot refused the helper's credential: unset the helper and push with the Bearer header |
 | HTTPS 401 after it once worked | Session expired or predates 2026-10-29: run `tangled auth login <handle>` again |
 | Push to a Go knot over HTTPS fails | That knot is SSH-only: use path A |
 | CI step can't read a secret | Untrusted runs (forks, patch PRs, approved runs) get no secrets, by design |
@@ -123,7 +137,7 @@ mints it as a git credential helper. Go knots are SSH-only.
 
 Use this when the agent runs somewhere else (a phone app, a cloud agent) and the repo lives on a
 PC that exposes a locked-down MCP bridge through a Cloudflare tunnel (for example mixdecks-bridge
-1.13.1+, tool `tangled_auth`; 1.13.1 also finds a pipobscure `tangled.nzip`). The sign-in still happens **on the PC, in front of its owner**:
+1.13.2+, tool `tangled_auth`; it also finds a pipobscure `tangled.nzip`). The sign-in still happens **on the PC, in front of its owner**:
 
 1. `tangled_auth {action:"status"}`: is the CLI signed in? Does `ssh -T git@tangled.org` pass? Is there a public key?
 2. Not signed in? Ask the user for their handle (never guess it), then
@@ -136,11 +150,13 @@ PC that exposes a locked-down MCP bridge through a Cloudflare tunnel (for exampl
    `cli` lists the handle with `active: true` and `ok: true`. `declined` means they pressed
    Cancel **or** the dialog went unanswered for 5 minutes. Only one operation runs at a time,
    and pausing the bridge doesn't end one, so wait out the 5 minutes before you retry.
-   **No dialog appears?** (mixdecks-bridge 1.13.1 and earlier start the dialog hidden.) Skip it:
+   **No dialog appears?** (mixdecks-bridge 1.13.1 and earlier start the dialog hidden; fixed in 1.13.2.) Skip it:
    have the user open a new PowerShell and run the CLI themselves, then confirm with status:
    `node --experimental-vfs --vfs-load "$env:LOCALAPPDATA\bundle\bin\tangled.nzip" auth login <handle>`
    (or plain `tangled auth login <handle>` when `tangled` is on PATH).
-4. For HTTPS pushes: `tangled_auth {action:"setup_git"}`.
+4. For HTTPS pushes (bridge 1.13.2+): `tangled_auth {action:"push", repo:"<folder under C:\\MixDecks>"}`.
+   The dialog shows the repo, branch, latest commit and origin. On OK the bridge passes the token to
+   git only in environment variables, and only to an https origin on tangled.org, tangled.sh or the knot.
 5. Prefer SSH? `tangled_auth {action:"ssh_key"}` makes the key in a console (the user picks the
    passphrase), copies the **public** key to the clipboard, and opens
    tangled.org/settings/keys/new for them to paste and press Add. Then re-run status until
